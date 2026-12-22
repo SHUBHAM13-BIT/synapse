@@ -38,6 +38,10 @@ python -m uvicorn app.main:app --reload --host 127.0.0.1 --port 8000
 
 Open `http://localhost:3000` for the interface and `http://localhost:8000/docs` for interactive API documentation. The frontend currently presents the API-backed capabilities as foundations; UI-to-API integration is still required.
 
+## Render deployment
+
+The root `render.yaml` defines a free frontend web service and a free API web service. Free services use ephemeral local filesystems: uploaded documents and the SQLite database can be lost when the API restarts or redeploys. Use managed PostgreSQL and durable object storage (or an appropriately sized paid persistent disk) before storing important or user-facing data. The API is currently a development foundation without authentication or workspace authorization; this deployment is not production-ready.
+
 ## API endpoints
 
 | Method | Endpoint | Purpose |

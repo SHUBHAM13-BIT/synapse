@@ -18,7 +18,10 @@ MAX_UPLOAD_BYTES = 15 * 1024 * 1024
 ALLOWED_TYPES = {".pdf", ".txt", ".md"}
 
 app = FastAPI(title="SYNAPSE API", description="Personal knowledge intelligence API", version="0.1.0", openapi_url="/api/v1/openapi.json", docs_url="/docs")
-app.add_middleware(CORSMiddleware, allow_origins=[os.getenv("FRONTEND_URL", "http://localhost:3000")], allow_credentials=True, allow_methods=["GET", "POST", "DELETE"], allow_headers=["Authorization", "Content-Type"])
+frontend_url = os.getenv("FRONTEND_URL", "http://localhost:3000")
+if not frontend_url.startswith(("http://", "https://")):
+    frontend_url = f"https://{frontend_url}"
+app.add_middleware(CORSMiddleware, allow_origins=[frontend_url], allow_credentials=True, allow_methods=["GET", "POST", "DELETE"], allow_headers=["Authorization", "Content-Type"])
 
 
 def connect() -> sqlite3.Connection:
