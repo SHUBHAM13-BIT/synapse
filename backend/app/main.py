@@ -49,6 +49,13 @@ def current_user(authorization: Annotated[str | None, Header()] = None) -> dict:
 User = Annotated[dict, Depends(current_user)]
 
 
+def record_event(user: dict, event_type: str, summary: str) -> None:
+    try:
+        db_request("POST", "workspace_events", user, body={"user_id": user["id"], "event_type": event_type, "summary": summary}, prefer="return=minimal")
+    except HTTPException:
+        pass
+
+
 def db_request(method: str, table: str, user: dict, *, params: dict | None = None, body=None, prefer: str | None = None):
     headers = {"apikey": SUPABASE_KEY, "Authorization": f"Bearer {user['_token']}", "Content-Type": "application/json"}
     if prefer:
@@ -125,6 +132,7 @@ async def upload_document(user: User, file: UploadFile = File(...)) -> dict:
     except Exception:
         storage_request("DELETE", storage_path, user)
         raise
+    record_event(user, "document_indexed", f"Indexed {filename} into {len(chunks)} evidence passages.")
     return {"id": identifier, "filename": filename, "status": "indexed", "chunk_count": len(chunks)}
 
 
@@ -178,6 +186,11 @@ def delete_note(note_id: str, user: User) -> dict[str, str]:
     if not rows:
         raise HTTPException(404, "Research note not found.")
     return {"status": "deleted", "id": note_id}
+
+
+@app.get("/api/v1/events", tags=["workspace"])
+def list_events(user: User) -> list[dict]:
+    return db_request("GET", "workspace_events", user, params={"select": "id,event_type,summary,created_at", "order": "created_at.desc", "limit": "50"})
 
 
 @app.get("/api/v1/analytics", tags=["analytics"])
@@ -240,6 +253,7 @@ def answer_question(request: Question, user: User) -> dict:
     ranked = sorted(((len(query_terms & terms(row["content"])), row) for row in rows), key=lambda item: item[0], reverse=True)
     selected = [(score, row) for score, row in ranked[:4] if score > 0]
     if not selected:
+        record_event(user, "knowledge_query", "Asked a question; no matching source passage was found.")
         return {"answer": "I couldn't find matching evidence in your indexed sources. Try different terms or add a relevant source.", "sources": [], "answer_type": "retrieval_only"}
     sources = []
     for _, row in selected:
@@ -267,4 +281,5 @@ def answer_question(request: Question, user: User) -> dict:
             answer_type = "gemini_grounded"
         except (httpx.HTTPError, KeyError, IndexError, TypeError):
             answer = "I found relevant evidence but couldn't generate an answer right now. Here are the source passages."
+    record_event(user, "knowledge_query", f"Answered from {len(sources)} cited source passages ({answer_type}).")
     return {"answer": answer, "evidence": [source["excerpt"] for source in sources], "sources": sources, "answer_type": answer_type}
