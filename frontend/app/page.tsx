@@ -69,7 +69,7 @@ export default function Home() {
   const handleAction = () => {
     if (active === 'Knowledge Library') document.getElementById('file-picker')?.click();
     else if (active === 'AI Assistant') document.getElementById('assistant-input')?.focus();
-    else setNotice('This capability needs the SYNAPSE API to be configured before it can run.');
+    else setNotice('This workspace tool is not available yet. Your private library and evidence assistant are connected; this screen is still in development.');
   };
   return <main className="app-shell">
     <aside className="sidebar">
