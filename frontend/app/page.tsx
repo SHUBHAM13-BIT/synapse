@@ -1,6 +1,7 @@
 'use client';
 
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
+import { useSupabase } from './supabase-provider';
 
 const navigation = [
   ['Command Center', '⌂'], ['Knowledge Library', '▤'], ['Neural Graph', '◉'],
@@ -9,10 +10,52 @@ const navigation = [
 ];
 
 export default function Home() {
+  const supabase = useSupabase();
+  const [userEmail, setUserEmail] = useState<string | null>(null);
+  const [authBusy, setAuthBusy] = useState(false);
   const [active, setActive] = useState('Command Center');
   const [query, setQuery] = useState('');
   const [notice, setNotice] = useState('');
-  const [files, setFiles] = useState<string[]>([]);
+  const [files, setFiles] = useState<{id:string;filename:string;status:string}[]>([]);
+  const [answer, setAnswer] = useState('');
+  const [busy, setBusy] = useState(false);
+  const apiBase = process.env.NEXT_PUBLIC_API_URL?.replace(/\/$/, '');
+  const apiRequest = async (path: string, init: RequestInit = {}) => {
+    if (!supabase || !apiBase) throw new Error('The API is not configured yet.');
+    const { data: { session } } = await supabase.auth.getSession();
+    if (!session) throw new Error('Sign in to access your private workspace.');
+    return fetch(`${apiBase}${path}`, { ...init, headers: { ...(init.headers as Record<string, string> || {}), Authorization: `Bearer ${session.access_token}` } });
+  };
+  const refreshFiles = async () => {
+    try { const response = await apiRequest('/api/v1/documents'); if (!response.ok) throw new Error('Could not load documents.'); setFiles(await response.json()); }
+    catch (error) { setNotice(error instanceof Error ? error.message : 'Could not load documents.'); }
+  };
+  useEffect(() => {
+    if (!supabase) return;
+    supabase.auth.getUser().then(({ data }) => { setUserEmail(data.user?.email ?? null); if (data.user) void refreshFiles(); });
+    const { data: listener } = supabase.auth.onAuthStateChange((_event, session) => { setUserEmail(session?.user.email ?? null); if (session) void refreshFiles(); else setFiles([]); });
+    return () => listener.subscription.unsubscribe();
+  }, [supabase]);
+  const signIn = async () => {
+    if (!supabase) { setNotice('Supabase is not configured yet. Add the project URL and publishable key in Vercel.'); return; }
+    setAuthBusy(true);
+    const { error } = await supabase.auth.signInWithOAuth({ provider: 'google', options: { redirectTo: `${window.location.origin}/auth/callback` } });
+    if (error) { setNotice(error.message); setAuthBusy(false); }
+  };
+  const signOut = async () => { if (supabase) await supabase.auth.signOut(); setFiles([]); };
+  const uploadFile = async (file: File) => {
+    setBusy(true);
+    try { const body = new FormData(); body.append('file', file); const response = await apiRequest('/api/v1/documents/upload', { method: 'POST', body }); const result = await response.json(); if (!response.ok) throw new Error(result.detail || 'Upload failed.'); await refreshFiles(); setNotice('Document indexed in your private library.'); }
+    catch (error) { setNotice(error instanceof Error ? error.message : 'Upload failed.'); }
+    finally { setBusy(false); }
+  };
+  const askKnowledge = async () => {
+    if (!query.trim()) { setNotice('Enter a question first.'); return; }
+    setBusy(true);
+    try { const response = await apiRequest('/api/v1/ai/chat', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ question: query }) }); const result = await response.json(); if (!response.ok) throw new Error(result.detail || 'Search failed.'); setAnswer(result.answer); }
+    catch (error) { setNotice(error instanceof Error ? error.message : 'Search failed.'); }
+    finally { setBusy(false); }
+  };
   const pageCopy: Record<string, { kicker: string; title: string; detail: string; action: string }> = {
     'Knowledge Library': { kicker: 'SOURCE MATERIAL / 02', title: 'A library with room\nfor your next idea.', detail: 'Your sources stay private and become the foundation for evidence-backed discovery.', action: 'Add documents' },
     'Neural Graph': { kicker: 'RELATIONSHIP MAP / 03', title: 'See how ideas\nconnect over time.', detail: 'Connections appear when source evidence supports them. Similarity alone is never treated as proof.', action: 'Explore graph' },
@@ -37,11 +80,11 @@ export default function Home() {
       <div className="sidebar-bottom"><div className="sync"><span className="sync-dot"/> SYSTEM NOMINAL</div><div className="profile"><div className="avatar">S</div><div>Personal account<small>Local workspace</small></div><span className="more">···</span></div></div>
     </aside>
     <section className="main-area">
-      <header className="topbar"><div className="breadcrumb">WORKSPACE <span>/</span> <b>{active.toUpperCase()}</b></div><div className="top-actions"><span className="status"><i/> ALL SYSTEMS READY</span><button className="icon-button" aria-label="Notifications">♧</button><div className="avatar small-avatar">S</div></div></header>
+      <header className="topbar"><div className="breadcrumb">WORKSPACE <span>/</span> <b>{active.toUpperCase()}</b></div><div className="top-actions"><span className="status"><i/> ALL SYSTEMS READY</span>{userEmail ? <><span className="signed-in-email">{userEmail}</span><button className="auth-button" onClick={signOut}>SIGN OUT</button></> : <button className="auth-button" disabled={authBusy} onClick={signIn}>{authBusy ? 'CONNECTING…' : 'SIGN IN WITH GOOGLE ↗'}</button>}</div></header>
       <div className="content">
         {active !== 'Command Center' && <section className="screen-page"><div className="eyebrow"><span className="eyebrow-line"/> {pageCopy[active].kicker} <span className="eyebrow-right">SYNAPSE / PRIVATE WORKSPACE</span></div><div className="screen-intro"><div><h1>{pageCopy[active].title.split('\n').map((line) => <span key={line}>{line}<br/></span>)}</h1><p className="intro">{pageCopy[active].detail}</p><button className="primary-action" onClick={handleAction}>{pageCopy[active].action}<span> ↗</span></button></div><div className="core-wrap screen-core" aria-label="Liquid Intelligence Core"><div className="core-halo"/><div className="core"><div className="core-glint"/></div><span className="core-caption">INTELLIGENCE CORE <i>•</i> READY</span></div></div>
-          {active === 'Knowledge Library' && <><div className="section-rule"><span>01 — YOUR SOURCES</span><span>{files.length} LOCAL SELECTION{files.length === 1 ? '' : 'S'}</span></div><input id="file-picker" className="visually-hidden" type="file" multiple accept=".pdf,.txt,.md" onChange={e => { setFiles(Array.from(e.target.files ?? []).map(file => file.name)); setNotice('Files selected locally. Configure the API to upload and index sources.'); }}/>{files.length ? <div className="source-list">{files.map(file => <div className="source-row" key={file}><span>▤</span>{file}<small>SELECTED · NOT UPLOADED</small></div>)}</div> : <div className="dropzone" onClick={() => document.getElementById('file-picker')?.click()} role="button" tabIndex={0} onKeyDown={e => e.key === 'Enter' && document.getElementById('file-picker')?.click()}><span className="empty-glyph">＋</span><h2>Bring your first source into focus.</h2><p>Choose PDF, TXT or Markdown documents. Files remain local until connected to an upload service.</p></div>}</>}
-          {active === 'AI Assistant' && <div className="assistant-panel"><div className="assistant-response"><span className="response-label">SYNAPSE / READY</span><h2>Start with a question.</h2><p>When your sources are indexed, answers can include the passages and documents they came from.</p><span className="citation-empty">SOURCE CITATIONS WILL APPEAR WITH GROUNDED ANSWERS</span></div><form className="ask-form" onSubmit={e => { e.preventDefault(); setNotice(query.trim() ? 'Assistant is not connected yet. Your question was not sent or stored.' : 'Enter a question first.'); }}><input id="assistant-input" value={query} onChange={e => setQuery(e.target.value)} placeholder="Ask across your knowledge…" aria-label="Ask across your knowledge"/><button type="submit">Ask ↗</button></form></div>}
+          {active === 'Knowledge Library' && <><div className="section-rule"><span>01 — YOUR SOURCES</span><span>{files.length} PRIVATE SOURCE{files.length === 1 ? '' : 'S'}</span></div><input id="file-picker" className="visually-hidden" type="file" accept=".pdf,.txt,.md" onChange={e => { const file=e.target.files?.[0]; if(file) void uploadFile(file); e.currentTarget.value=''; }}/>{files.length ? <div className="source-list">{files.map(file => <div className="source-row" key={file.id}><span>▤</span>{file.filename}<small>{file.status.toUpperCase()}</small><button className="text-link" onClick={async()=>{try{const r=await apiRequest(`/api/v1/documents/${file.id}`,{method:'DELETE'});if(!r.ok)throw new Error('Delete failed.');await refreshFiles();}catch(error){setNotice(error instanceof Error?error.message:'Delete failed.')}}}>DELETE</button></div>)}</div> : <div className="dropzone" onClick={() => document.getElementById('file-picker')?.click()} role="button" tabIndex={0} onKeyDown={e => e.key === 'Enter' && document.getElementById('file-picker')?.click()}><span className="empty-glyph">＋</span><h2>{busy?'Indexing source…':'Bring your first source into focus.'}</h2><p>Choose PDF, TXT or Markdown documents. Files are stored privately in your account.</p></div>}</>}
+          {active === 'AI Assistant' && <div className="assistant-panel"><div className="assistant-response"><span className="response-label">SYNAPSE / READY</span><h2>Ask your sources.</h2><p>Answers are grounded in passages from your private indexed documents.</p>{answer ? <p className="answer-copy">{answer}</p> : <span className="citation-empty">SOURCE CITATIONS WILL APPEAR WITH GROUNDED ANSWERS</span>}</div><form className="ask-form" onSubmit={e => { e.preventDefault(); void askKnowledge(); }}><input id="assistant-input" value={query} onChange={e => setQuery(e.target.value)} placeholder="Ask across your knowledge…" aria-label="Ask across your knowledge"/><button type="submit" disabled={busy}>{busy?'Searching…':'Ask ↗'}</button></form></div>}
           {active === 'Neural Graph' && <div className="graph-empty"><div className="graph-orbit"/><div className="graph-core"/><h2>Your graph begins with evidence.</h2><p>Index documents to discover concepts and supported relationships. A 2D graph view will remain available alongside 3D exploration.</p></div>}
           {!['Knowledge Library','AI Assistant','Neural Graph'].includes(active) && <div className="dropzone"><span className="empty-glyph">✳</span><h2>{active === 'Settings' ? 'Preferences will live here.' : 'No workspace activity yet.'}</h2><p>{active === 'Settings' ? 'Appearance and accessibility preferences are available in this prototype.' : 'Add and index source material to unlock evidence-based workspace activity.'}</p>{active === 'Settings' && <button className="text-link" onClick={() => setNotice('Reduced motion is respected through your device accessibility preference.')}>About accessibility preferences ↗</button>}</div>}
           {notice && <p className="notice" role="status">{notice}<button onClick={() => setNotice('')} aria-label="Dismiss message">×</button></p>}

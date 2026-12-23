@@ -11,10 +11,11 @@ services:
       - key: PYTHON_VERSION
         value: 3.12.8
       - key: FRONTEND_URL
-        fromService:
-          type: web
-          name: synapse-web
-          property: host
+        value: https://synapse-vibe.vercel.app
+      - key: SUPABASE_URL
+        value: https://ylkqexvsteukkhpieytf.supabase.co
+      - key: SUPABASE_PUBLISHABLE_KEY
+        sync: false
 
   - type: web
     name: synapse-web
@@ -26,3 +27,8 @@ services:
     envVars:
       - key: NODE_VERSION
         value: 22.16.0
+      - key: NEXT_PUBLIC_API_URL
+        fromService:
+          type: web
+          name: synapse-api
+          property: host

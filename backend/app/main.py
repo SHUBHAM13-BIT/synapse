@@ -1,60 +1,96 @@
 import os
 import re
-import sqlite3
 import uuid
-from datetime import datetime, timezone
 from pathlib import Path
+from typing import Annotated
 
 import fitz
-from fastapi import FastAPI, File, HTTPException, UploadFile
+import httpx
+from fastapi import Depends, FastAPI, File, Header, HTTPException, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
 
-ROOT = Path(__file__).resolve().parents[2]
-DATA_DIR = Path(os.getenv("SYNAPSE_DATA_DIR", ROOT / "data"))
-FILES_DIR = DATA_DIR / "documents"
-DB_PATH = DATA_DIR / "synapse.sqlite3"
+SUPABASE_URL = os.getenv("SUPABASE_URL", "").rstrip("/")
+SUPABASE_KEY = os.getenv("SUPABASE_PUBLISHABLE_KEY", "")
+BUCKET = "synapse-documents"
 MAX_UPLOAD_BYTES = 15 * 1024 * 1024
 ALLOWED_TYPES = {".pdf", ".txt", ".md"}
 
-app = FastAPI(title="SYNAPSE API", description="Personal knowledge intelligence API", version="0.1.0", openapi_url="/api/v1/openapi.json", docs_url="/docs")
+app = FastAPI(title="SYNAPSE API", description="Personal knowledge intelligence API", version="0.2.0", openapi_url="/api/v1/openapi.json", docs_url="/docs")
 frontend_url = os.getenv("FRONTEND_URL", "http://localhost:3000")
 if not frontend_url.startswith(("http://", "https://")):
     frontend_url = f"https://{frontend_url}"
 app.add_middleware(CORSMiddleware, allow_origins=[frontend_url], allow_credentials=True, allow_methods=["GET", "POST", "DELETE"], allow_headers=["Authorization", "Content-Type"])
 
 
-def connect() -> sqlite3.Connection:
-    DATA_DIR.mkdir(parents=True, exist_ok=True)
-    connection = sqlite3.connect(DB_PATH)
-    connection.row_factory = sqlite3.Row
-    return connection
+def require_config() -> None:
+    if not SUPABASE_URL or not SUPABASE_KEY:
+        raise HTTPException(503, "Supabase is not configured.")
 
 
-@app.on_event("startup")
-def initialize() -> None:
-    FILES_DIR.mkdir(parents=True, exist_ok=True)
-    with connect() as db:
-        db.executescript("""
-        CREATE TABLE IF NOT EXISTS documents (id TEXT PRIMARY KEY, filename TEXT NOT NULL, created_at TEXT NOT NULL, status TEXT NOT NULL);
-        CREATE TABLE IF NOT EXISTS chunks (id TEXT PRIMARY KEY, document_id TEXT NOT NULL REFERENCES documents(id) ON DELETE CASCADE, page_number INTEGER, content TEXT NOT NULL);
-        CREATE INDEX IF NOT EXISTS chunks_document_idx ON chunks(document_id);
-        """)
+def current_user(authorization: Annotated[str | None, Header()] = None) -> dict:
+    require_config()
+    if not authorization or not authorization.startswith("Bearer "):
+        raise HTTPException(401, "A Supabase access token is required.")
+    try:
+        response = httpx.get(f"{SUPABASE_URL}/auth/v1/user", headers={"apikey": SUPABASE_KEY, "Authorization": authorization}, timeout=10)
+    except httpx.HTTPError as exc:
+        raise HTTPException(503, "Could not verify the Supabase session.") from exc
+    if response.status_code != 200:
+        raise HTTPException(401, "Invalid or expired Supabase session.")
+    user = response.json()
+    user["_token"] = authorization.removeprefix("Bearer ")
+    return user
 
 
-def extract_pages(path: Path, suffix: str) -> list[tuple[int | None, str]]:
+User = Annotated[dict, Depends(current_user)]
+
+
+def db_request(method: str, table: str, user: dict, *, params: dict | None = None, body=None, prefer: str | None = None):
+    headers = {"apikey": SUPABASE_KEY, "Authorization": f"Bearer {user['_token']}", "Content-Type": "application/json"}
+    if prefer:
+        headers["Prefer"] = prefer
+    try:
+        response = httpx.request(method, f"{SUPABASE_URL}/rest/v1/{table}", params=params, json=body, headers=headers, timeout=20)
+    except httpx.HTTPError as exc:
+        raise HTTPException(503, "Supabase database request failed.") from exc
+    if response.status_code >= 400:
+        raise HTTPException(502, "Supabase database request failed.")
+    if not response.content:
+        return []
+    return response.json()
+
+
+def storage_request(method: str, path: str, user: dict, payload: bytes | None = None, mime: str | None = None):
+    headers = {"apikey": SUPABASE_KEY, "Authorization": f"Bearer {user['_token']}"}
+    if mime:
+        headers["Content-Type"] = mime
+    try:
+        response = httpx.request(method, f"{SUPABASE_URL}/storage/v1/object/{BUCKET}/{path}", content=payload, headers=headers, timeout=30)
+    except httpx.HTTPError as exc:
+        raise HTTPException(503, "Supabase Storage request failed.") from exc
+    if response.status_code >= 400:
+        raise HTTPException(502, "Supabase Storage request failed.")
+    return response
+
+
+@app.get("/api/v1/health", tags=["system"])
+def health_check() -> dict[str, str]:
+    return {"status": "ok", "service": "synapse-api"}
+
+
+def extract_pages(payload: bytes, suffix: str) -> list[tuple[int | None, str]]:
     if suffix == ".pdf":
-        with fitz.open(path) as pdf:
+        with fitz.open(stream=payload, filetype="pdf") as pdf:
             return [(index + 1, page.get_text().strip()) for index, page in enumerate(pdf) if page.get_text().strip()]
-    return [(None, path.read_text(encoding="utf-8", errors="replace").strip())]
+    return [(None, payload.decode("utf-8", errors="replace").strip())]
 
 
 def chunk_text(text: str, size: int = 900, overlap: int = 120) -> list[str]:
     words = text.split()
     if not words:
         return []
-    result = []
-    start = 0
+    result, start = [], 0
     while start < len(words):
         end = min(start + size, len(words))
         result.append(" ".join(words[start:end]))
@@ -64,13 +100,8 @@ def chunk_text(text: str, size: int = 900, overlap: int = 120) -> list[str]:
     return result
 
 
-@app.get("/api/v1/health", tags=["system"])
-def health_check() -> dict[str, str]:
-    return {"status": "ok", "service": "synapse-api"}
-
-
 @app.post("/api/v1/documents/upload", tags=["documents"])
-async def upload_document(file: UploadFile = File(...)) -> dict:
+async def upload_document(user: User, file: UploadFile = File(...)) -> dict:
     filename = Path(file.filename or "").name
     suffix = Path(filename).suffix.lower()
     if suffix not in ALLOWED_TYPES:
@@ -78,39 +109,35 @@ async def upload_document(file: UploadFile = File(...)) -> dict:
     payload = await file.read(MAX_UPLOAD_BYTES + 1)
     if len(payload) > MAX_UPLOAD_BYTES:
         raise HTTPException(413, "Files must be 15 MB or smaller.")
+    pages = extract_pages(payload, suffix)
+    chunks = [(page, part) for page, content in pages for part in chunk_text(content)]
+    if not chunks:
+        raise HTTPException(422, "No readable text was found in this document.")
     identifier = str(uuid.uuid4())
-    path = FILES_DIR / f"{identifier}{suffix}"
-    path.write_bytes(payload)
+    storage_path = f"{user['id']}/{identifier}{suffix}"
+    storage_request("POST", storage_path, user, payload, file.content_type or "application/octet-stream")
     try:
-        pages = extract_pages(path, suffix)
-        chunks = [(page, part) for page, text in pages for part in chunk_text(text)]
-        if not chunks:
-            raise HTTPException(422, "No readable text was found in this document.")
-        created_at = datetime.now(timezone.utc).isoformat()
-        with connect() as db:
-            db.execute("INSERT INTO documents VALUES (?, ?, ?, ?)", (identifier, filename, created_at, "indexed"))
-            db.executemany("INSERT INTO chunks VALUES (?, ?, ?, ?)", [(str(uuid.uuid4()), identifier, page, text) for page, text in chunks])
-        return {"id": identifier, "filename": filename, "status": "indexed", "chunk_count": len(chunks), "created_at": created_at}
+        db_request("POST", "documents", user, body={"id": identifier, "user_id": user["id"], "filename": filename, "status": "indexed", "storage_path": storage_path}, prefer="return=minimal")
+        db_request("POST", "document_chunks", user, body=[{"document_id": identifier, "user_id": user["id"], "page_number": page, "content": content} for page, content in chunks], prefer="return=minimal")
     except Exception:
-        path.unlink(missing_ok=True)
+        storage_request("DELETE", storage_path, user)
         raise
+    return {"id": identifier, "filename": filename, "status": "indexed", "chunk_count": len(chunks)}
 
 
 @app.get("/api/v1/documents", tags=["documents"])
-def list_documents() -> list[dict]:
-    with connect() as db:
-        return [dict(row) for row in db.execute("SELECT d.id, d.filename, d.created_at, d.status, COUNT(c.id) AS chunk_count FROM documents d LEFT JOIN chunks c ON c.document_id=d.id GROUP BY d.id ORDER BY d.created_at DESC")]
+def list_documents(user: User) -> list[dict]:
+    rows = db_request("GET", "documents", user, params={"select": "id,filename,created_at,status,document_chunks(count)", "order": "created_at.desc"})
+    return [{**row, "chunk_count": (row.get("document_chunks") or [{}])[0].get("count", 0)} for row in rows]
 
 
 @app.delete("/api/v1/documents/{document_id}", tags=["documents"])
-def delete_document(document_id: str) -> dict[str, str]:
-    with connect() as db:
-        row = db.execute("SELECT id FROM documents WHERE id=?", (document_id,)).fetchone()
-        if row is None:
-            raise HTTPException(404, "Document not found.")
-        db.execute("DELETE FROM documents WHERE id=?", (document_id,))
-    for path in FILES_DIR.glob(f"{document_id}.*"):
-        path.unlink(missing_ok=True)
+def delete_document(document_id: str, user: User) -> dict[str, str]:
+    rows = db_request("GET", "documents", user, params={"id": f"eq.{document_id}", "select": "id,storage_path"})
+    if not rows:
+        raise HTTPException(404, "Document not found.")
+    db_request("DELETE", "documents", user, params={"id": f"eq.{document_id}"}, prefer="return=minimal")
+    storage_request("DELETE", rows[0]["storage_path"], user)
     return {"status": "deleted", "id": document_id}
 
 
@@ -123,22 +150,18 @@ def terms(text: str) -> set[str]:
 
 
 @app.post("/api/v1/ai/chat", tags=["assistant"])
-def answer_question(request: Question) -> dict:
+def answer_question(request: Question, user: User) -> dict:
     query_terms = terms(request.question)
     if not query_terms:
         raise HTTPException(422, "Add a few specific terms to your question.")
-    with connect() as db:
-        rows = db.execute("SELECT c.id AS chunk_id, c.content, c.page_number, d.id AS document_id, d.filename FROM chunks c JOIN documents d ON d.id=c.document_id").fetchall()
+    rows = db_request("GET", "document_chunks", user, params={"select": "id,content,page_number,document_id,documents!inner(filename)", "user_id": f"eq.{user['id']}", "limit": "1000"})
     ranked = sorted(((len(query_terms & terms(row["content"])), row) for row in rows), key=lambda item: item[0], reverse=True)
     selected = [(score, row) for score, row in ranked[:4] if score > 0]
     if not selected:
-        return {"answer": "I couldn't find matching evidence in your indexed sources. Try different terms or add a relevant document.", "sources": [], "answer_type": "retrieval_only"}
-    excerpts = []
+        return {"answer": "I couldn't find matching evidence in your indexed sources. Try different terms or add a relevant source.", "sources": [], "answer_type": "retrieval_only"}
     sources = []
     for _, row in selected:
-        sentence_list = re.split(r"(?<=[.!?])\s+", row["content"])
-        matching = [sentence.strip() for sentence in sentence_list if query_terms & terms(sentence)]
-        excerpt = " ".join(matching[:2]) or row["content"][:500]
-        excerpts.append(excerpt[:700])
-        sources.append({"document_id": row["document_id"], "document": row["filename"], "page": row["page_number"], "chunk_id": row["chunk_id"], "excerpt": excerpt[:700]})
-    return {"answer": "Here are the passages most relevant to your question. This response is retrieval-based; it does not make claims beyond the cited text.", "evidence": excerpts, "sources": sources, "answer_type": "retrieval_only"}
+        sentences = re.split(r"(?<=[.!?])\s+", row["content"])
+        excerpt = " ".join(sentence.strip() for sentence in sentences if query_terms & terms(sentence))[:700] or row["content"][:500]
+        sources.append({"document_id": row["document_id"], "document": row["documents"]["filename"], "page": row["page_number"], "chunk_id": row["id"], "excerpt": excerpt})
+    return {"answer": "Here are the passages most relevant to your sources. This response is retrieval-based and cites its evidence.", "evidence": [source["excerpt"] for source in sources], "sources": sources, "answer_type": "retrieval_only"}
