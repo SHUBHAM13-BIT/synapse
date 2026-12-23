@@ -90,7 +90,7 @@ export default function Home() {
     'AI Assistant': { kicker: 'KNOWLEDGE INTERFACE / 04', title: 'Ask a question.\nFollow the evidence.', detail: 'Answers are grounded in your indexed sources and link back to passages when available.', action: 'Ask your workspace' },
     'Discovery Studio': { kicker: 'EMERGING SIGNAL / 05', title: 'Find the signal\nbetween disciplines.', detail: 'Review candidate themes and relationships with their supporting evidence before drawing conclusions.', action: 'Generate discovery' },
     'Research Studio': { kicker: 'RESEARCH NOTEBOOK / 06', title: 'Make your thinking\nvisible and traceable.', detail: 'Build structured research notes with source annotations and a clear chain of evidence.', action: 'Start a research note' },
-    'Agent Operations': { kicker: 'WORKFLOW CONTROL / 07', title: 'Every step,\nclear and inspectable.', detail: 'Bounded research workflows will report their progress, tools, evidence, and any errors.', action: 'View workflow status' },
+    'Agent Operations': { kicker: 'WORKSPACE ACTIVITY / 07', title: 'Every step,\nclear and inspectable.', detail: 'Review completed document indexing and assistant activity in this workspace.', action: 'Refresh activity log' },
     'Analytics': { kicker: 'WORKSPACE SIGNAL / 08', title: 'Measure what\nyour sources contain.', detail: 'Workspace metrics are calculated from indexed material. Nothing is estimated or filled with sample data.', action: 'Review analytics' },
     'Settings': { kicker: 'PREFERENCES / 09', title: 'Your workspace,\nyour controls.', detail: 'Manage local preferences and workspace behavior. Account and security controls require backend setup.', action: 'Save preferences' },
   };
@@ -101,6 +101,7 @@ export default function Home() {
     else if(active==='Discovery Studio') void generateDiscovery();
     else if(active==='Research Studio') document.getElementById('research-title')?.focus();
     else if(active==='Analytics') void loadScreenData();
+    else if(active==='Agent Operations') void loadScreenData();
     else setNotice('Agent execution controls are not connected yet. No workflow has been started.');
   };
   return <main className="app-shell">
