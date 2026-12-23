@@ -27,6 +27,8 @@ create index if not exists document_chunks_user_idx
 
 alter table public.documents enable row level security;
 alter table public.document_chunks enable row level security;
+grant select, insert, update, delete on public.documents to authenticated;
+grant select, insert, update, delete on public.document_chunks to authenticated;
 
 drop policy if exists "Users read own documents" on public.documents;
 create policy "Users read own documents" on public.documents
