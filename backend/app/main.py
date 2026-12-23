@@ -1,6 +1,7 @@
 import os
 import re
 import uuid
+import logging
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Annotated
@@ -20,6 +21,7 @@ MAX_UPLOAD_BYTES = 15 * 1024 * 1024
 ALLOWED_TYPES = {".pdf", ".txt", ".md"}
 
 app = FastAPI(title="SYNAPSE API", description="Personal knowledge intelligence API", version="0.2.0", openapi_url="/api/v1/openapi.json", docs_url="/docs")
+logger = logging.getLogger("synapse.ai")
 frontend_url = os.getenv("FRONTEND_URL", "http://localhost:3000")
 if not frontend_url.startswith(("http://", "https://")):
     frontend_url = f"https://{frontend_url}"
@@ -251,7 +253,11 @@ def answer_question(request: Question, user: User) -> dict:
         raise HTTPException(422, "Add a few specific terms to your question.")
     rows = db_request("GET", "document_chunks", user, params={"select": "id,content,page_number,document_id,documents!inner(filename)", "user_id": f"eq.{user['id']}", "limit": "1000"})
     ranked = sorted(((len(query_terms & terms(row["content"])), row) for row in rows), key=lambda item: item[0], reverse=True)
-    selected = [(score, row) for score, row in ranked[:4] if score > 0]
+    selected = [(score, row) for score, row in ranked[:6] if score > 0]
+    if not selected and rows:
+        # Natural-language questions often share no exact tokens with relevant PDF wording.
+        # Still let Gemini inspect a small, bounded sample from this user's own library.
+        selected = [(0, row) for row in rows[:8]]
     if not selected:
         record_event(user, "knowledge_query", "Asked a question; no matching source passage was found.")
         return {"answer": "I couldn't find matching evidence in your indexed sources. Try different terms or add a relevant source.", "sources": [], "answer_type": "retrieval_only"}
@@ -279,7 +285,8 @@ def answer_question(request: Question, user: User) -> dict:
             generated.raise_for_status()
             answer = generated.json()["candidates"][0]["content"]["parts"][0]["text"].strip()
             answer_type = "gemini_grounded"
-        except (httpx.HTTPError, KeyError, IndexError, TypeError):
+        except (httpx.HTTPError, KeyError, IndexError, TypeError) as exc:
+            logger.warning("Gemini generation failed (%s)", type(exc).__name__)
             answer = "I found relevant evidence but couldn't generate an answer right now. Here are the source passages."
     record_event(user, "knowledge_query", f"Answered from {len(sources)} cited source passages ({answer_type}).")
     return {"answer": answer, "evidence": [source["excerpt"] for source in sources], "sources": sources, "answer_type": answer_type}
