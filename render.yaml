@@ -16,6 +16,10 @@ services:
         value: https://ylkqexvsteukkhpieytf.supabase.co
       - key: SUPABASE_PUBLISHABLE_KEY
         sync: false
+      - key: GEMINI_API_KEY
+        sync: false
+      - key: GEMINI_MODEL
+        value: gemini-3.8-flash
 
   - type: web
     name: synapse-web
